@@ -8,6 +8,7 @@ from presidio_analyzer import (
     EntityRecognizer,
     RecognizerResult
 )
+from presidio_analyzer.predefined_recognizers import PhoneRecognizer
 from presidio_analyzer.nlp_engine import (
     NlpEngineProvider
 )
@@ -179,6 +180,14 @@ analyzer = AnalyzerEngine(
     nlp_engine=nlp_engine,
     supported_languages=["ja"]
 )
+
+# 日本の電話番号形式に対応したPhoneRecognizerを追加
+phone_recognizer = PhoneRecognizer(
+    supported_regions=["JP"],
+    supported_language="ja",
+    context=["電話", "番号"]
+)
+analyzer.registry.add_recognizer(phone_recognizer)
 analyzer.registry.add_recognizer(
     JapaneseBERTNERRecognizer(ner_pipeline)
 )
