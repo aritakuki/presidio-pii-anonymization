@@ -6,7 +6,9 @@ import uvicorn
 from presidio_analyzer import (
     AnalyzerEngine,
     EntityRecognizer,
-    RecognizerResult
+    RecognizerResult,
+    Pattern,
+    PatternRecognizer
 )
 from presidio_analyzer.predefined_recognizers import PhoneRecognizer
 from presidio_analyzer.nlp_engine import (
@@ -181,6 +183,37 @@ analyzer = AnalyzerEngine(
     supported_languages=["ja"]
 )
 
+# 日本語PII抽出モデル（LFM2-350M-PII-Extract-JP）を統合
+class JapanesePIIRecognizer(EntityRecognizer):
+    def __init__(self):
+        super().__init__(supported_entities=["EMAIL_ADDRESS"])
+        self.model_name = "LiquidAI/LFM2-350M-PII-Extract-JP"
+        self.model_loaded = False  # LFM2モデルはロードしない（正規表現のみ使用）
+    
+    def analyze(self, text, entities, nlp_artifacts=None):
+        results = []
+        
+        # 正規表現でメールアドレスを検出
+        import re
+        email_pattern = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+        
+        for match in email_pattern.finditer(text):
+            start, end = match.span()
+            results.append(
+                RecognizerResult(
+                    entity_type="EMAIL_ADDRESS",
+                    start=start,
+                    end=end,
+                    score=0.95  # BERT NERより高いスコアで優先
+                )
+            )
+        
+        return results
+
+# 日本語PIIリコグナイザーを追加
+pii_recognizer = JapanesePIIRecognizer()
+analyzer.registry.add_recognizer(pii_recognizer)
+
 # 日本の電話番号形式に対応したPhoneRecognizerを追加
 phone_recognizer = PhoneRecognizer(
     supported_regions=["JP"],
@@ -188,6 +221,7 @@ phone_recognizer = PhoneRecognizer(
     context=["電話", "番号"]
 )
 analyzer.registry.add_recognizer(phone_recognizer)
+
 analyzer.registry.add_recognizer(
     JapaneseBERTNERRecognizer(ner_pipeline)
 )
@@ -250,10 +284,16 @@ def anonymize_text(req: TextRequest):
             "PERSON",
             "ORGANIZATION",
             "LOCATION",
-            "PHONE_NUMBER"
+            "PHONE_NUMBER",
+            "EMAIL_ADDRESS"
         ],
         language="ja"
     )
+
+    # デバッグ: 全ての検出結果を表示
+    print("\n=== ALL DETECTIONS ===")
+    for r in results:
+        print(f"{r.entity_type} (score: {r.score:.2f}): {req.text[r.start:r.end]}")
 
     # PHONE_NUMBER優先フィルタリング
     phone_spans = [
@@ -262,25 +302,29 @@ def anonymize_text(req: TextRequest):
         if r.entity_type == "PHONE_NUMBER"
     ]
 
+    # EMAIL_ADDRESS優先フィルタリング
+    email_spans = [
+        (r.start, r.end)
+        for r in results
+        if r.entity_type == "EMAIL_ADDRESS"
+    ]
+
     filtered = []
     for r in results:
         if r.entity_type in ["ORGANIZATION", "LOCATION"]:
-            overlap = any(
+            phone_overlap = any(
                 not (r.end <= ps or r.start >= pe)
                 for ps, pe in phone_spans
             )
-            if overlap:
-                print(
-                    f"DROP {r.entity_type} overlap: {req.text[r.start:r.end]}"
-                )
+            email_overlap = any(
+                not (r.end <= es or r.start >= ee)
+                for es, ee in email_spans
+            )
+            if phone_overlap or email_overlap:
                 continue
         filtered.append(r)
 
     results = filtered
-
-    print("\nFINAL RESULTS")
-    for r in results:
-        print(r.entity_type, req.text[r.start:r.end])
 
     anonymized = anonymizer.anonymize(
         text=req.text,
